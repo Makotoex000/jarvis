@@ -11,6 +11,11 @@ node_modules
 dist
 dist-ssr
 *.local
+# Personal data JARVIS keeps on this PC: API keys and settings (*.local
+# above), the encrypted phone PIN, and scheduled tasks — which hold contact
+# names, numbers and message texts.
+*.local.json
+jarvis-*.local*
 
 # Editor directories and files
 .vscode/*
