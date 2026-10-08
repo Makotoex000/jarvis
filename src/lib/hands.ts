@@ -271,6 +271,9 @@ export type Hand = {
   pinched: boolean
   /** 0..1, how closed the pinch is. Drives the reticle's tightening ring. */
   closeness: number
+  /** 0..1 progress of a dwell click — pointing at something clickable and
+   *  holding still. Drives the filling arc around the cursor. */
+  dwell: number
   gesture: Gesture
   fingers: { thumb: boolean; index: boolean; middle: boolean; ring: boolean; pinky: boolean }
   handedness: Side
@@ -287,6 +290,27 @@ export type Hand = {
  * scene's Drive object.
  */
 export const hands: Hand[] = []
+
+/**
+ * How the tracker is being used.
+ *
+ * In the JARVIS window the hand drives the page: synthetic pointer events,
+ * dwell on buttons. In the desktop overlay it drives the real Windows mouse
+ * instead (see src/overlay), so the page events are switched off and the
+ * overlay reads `hands` directly.
+ *
+ * `zoom` widens the reach: a hand cannot get to the very edge of the camera
+ * frame without being lost, so the middle of the frame is stretched to cover
+ * the whole screen. Applied to every joint, so the skeleton on screen stays
+ * exactly under the cursor.
+ */
+let domEvents = true
+let zoom = 1
+export function configureHands(opts: { domEvents?: boolean; zoom?: number }) {
+  if (opts.domEvents !== undefined) domEvents = opts.domEvents
+  if (opts.zoom !== undefined) zoom = opts.zoom
+}
+const zx = (x: number) => 0.5 + (x - 0.5) * zoom
 
 export const diag = {
   enabled: false,
@@ -390,6 +414,71 @@ type Press = {
 
 const presses = new Map<number, Press>()
 
+/**
+ * Dwell click: point at something clickable and hold still, and it clicks.
+ *
+ * A pinch is a precise press but not an easy one — closing thumb and finger
+ * drags the fingertip off small targets, and some people simply find it
+ * awkward. Pointing is the gesture everyone already makes at a button, so
+ * holding the point there is a press too. Only real controls count (buttons,
+ * links, the folder browser's items), never a blade's body or the backdrop:
+ * resting a hand on a page you are reading must not start clicking it.
+ *
+ * It fires once per arrival. To click the same thing again, move off it and
+ * back — otherwise a hand left resting on "↑" would climb to the top folder.
+ */
+const DWELL_MS = 2000
+
+const CLICKABLE =
+  'button:not(:disabled), a[href], [role="button"], summary, select, ' +
+  'input[type="checkbox"], input[type="radio"], [data-dwell]'
+
+type Dwell = { target: Element | null; since: number; fired: boolean }
+const dwells = new Map<number, Dwell>()
+
+function clickableAt(el: Element | null): Element | null {
+  return el?.closest(CLICKABLE) ?? null
+}
+
+function dwellClick(target: Element, h: Hand) {
+  fire(target, 'pointerdown', h, true)
+  fire(target, 'pointerup', h, false)
+  target.dispatchEvent(
+    new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, clientX: h.x, clientY: h.y }),
+  )
+}
+
+function updateDwell(h: Hand, over: Element | null) {
+  let d = dwells.get(h.id)
+  if (!d) {
+    d = { target: null, since: 0, fired: false }
+    dwells.set(h.id, d)
+  }
+  // Only a pointing hand dwells. A pinch is its own press, and an open hand
+  // or a fist is not aiming at anything. Pointing with the thumb out reads as
+  // 'frame', and plenty of people point that way — so it counts too, except
+  // with two hands up, when framing really is a resize in progress.
+  const aiming = h.gesture === 'point' || (h.gesture === 'frame' && hands.length === 1)
+  const target = aiming && !h.pinched ? clickableAt(over) : null
+  const now = performance.now()
+
+  if (target !== d.target) {
+    d.target = target
+    d.since = now
+    d.fired = false
+  }
+  if (!target || d.fired) {
+    h.dwell = 0
+    return
+  }
+  h.dwell = Math.min(1, (now - d.since) / DWELL_MS)
+  if (h.dwell >= 1) {
+    d.fired = true
+    h.dwell = 0
+    dwellClick(target, h)
+  }
+}
+
 function fire(
   el: Element | null,
   type: string,
@@ -422,6 +511,7 @@ function fire(
 }
 
 function emit(h: Hand) {
+  if (!domEvents) return
   let p = presses.get(h.id)
   if (!p) {
     p = { captured: null, wasPinched: false, downX: h.x, downY: h.y }
@@ -472,6 +562,7 @@ function emit(h: Hand) {
     fire(h.pinched ? (p.captured ?? over) : over, 'pointermove', h, h.pinched)
   }
 
+  updateDwell(h, over)
   p.wasPinched = h.pinched
 }
 
@@ -608,6 +699,7 @@ function dropHand(i: number) {
   trails.delete(i)
   pinchSince.delete(i)
   poseChangedAt.delete(i)
+  dwells.delete(i)
 }
 
 /**
@@ -677,7 +769,7 @@ function loop(mine: number) {
      * smooth each hand start smoothing the other one. Keying on handedness
      * makes your left hand slot 0 for as long as it is your left hand.
      */
-    const wristPx = { x: (1 - marks[WRIST].x) * w, y: marks[WRIST].y * h }
+    const wristPx = { x: zx(1 - marks[WRIST].x) * w, y: zx(marks[WRIST].y) * h }
     const reach = Math.hypot(w, h)
     const i = slotFor(side, wristPx, seen, reach)
     seen.add(i)
@@ -687,7 +779,7 @@ function loop(mine: number) {
     // Mirrored, because the camera faces you: moving your hand right should
     // move the cursor right, not left.
     const points = marks.map((m, j) =>
-      f.joints[j].filter((1 - m.x) * w, m.y * h, at),
+      f.joints[j].filter(zx(1 - m.x) * w, zx(m.y) * h, at),
     )
 
     const span = dist(points[WRIST], points[MIDDLE_MCP]) || 1
@@ -699,7 +791,7 @@ function loop(mine: number) {
         id: i, points,
         x: points[INDEX_TIP].x, y: points[INDEX_TIP].y,
         aimX: points[INDEX_TIP].x, aimY: points[INDEX_TIP].y,
-        pinched: false, closeness: 0, gesture: 'none',
+        pinched: false, closeness: 0, dwell: 0, gesture: 'none',
         fingers: { thumb: false, index: false, middle: false, ring: false, pinky: false },
         handedness: side, span,  // replaced by the vote below on the same frame
       }

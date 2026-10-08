@@ -1896,3 +1896,215 @@ kbd {
   transform: scaleX(-1);
   background: #000;
 }
+
+/* ------------------------------------------------------------ folder blade */
+/* A file browser on a blade (FolderView.tsx). Scrolls with the blade body, so
+   the peace-sign gesture moves it; the toolbar sticks to the top. Targets are
+   generous because a pinch is less precise than a mouse. */
+
+.fv { pointer-events: auto; min-height: 100%; font-size: 12px; }
+
+.fv-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--accent) 6%, rgba(2, 10, 12, 0.92));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.fv-bar .bl-btn { font-size: 14px; padding: 6px 10px; }
+.fv-bar .bl-btn:disabled { opacity: 0.3; cursor: default; }
+
+.fv-crumbs { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.fv-crumb,
+.fv-place {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--accent) 70%, white);
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+.fv-crumb + .fv-crumb::before { content: '›'; opacity: 0.4; margin-right: 6px; }
+.fv-crumb:hover,
+.fv-place:hover { color: white; background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.fv-here { color: white; }
+
+.fv-places {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 12px 0;
+}
+.fv-place {
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
+  letter-spacing: 0.06em;
+}
+.fv-place.fv-here { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+
+.fv-note {
+  margin: 8px 12px 0;
+  padding: 6px 10px;
+  font-size: 11px;
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.fv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+  padding: 12px;
+}
+.fv-item {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 12%, transparent);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.fv-item:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.fv-icon {
+  font-size: 30px;
+  line-height: 56px;
+  height: 56px;
+  color: color-mix(in srgb, var(--accent) 75%, white);
+  text-shadow: 0 0 14px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.fv-folder .fv-icon { color: var(--accent); }
+.fv-program .fv-icon { opacity: 0.5; }
+.fv-thumb { width: 100%; height: 56px; object-fit: cover; opacity: 0.9; }
+.fv-name {
+  width: 100%;
+  font-size: 11px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-meta { font-size: 9px; opacity: 0.45; letter-spacing: 0.04em; }
+
+.fv-preview { padding: 12px; }
+.fv-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+.fv-img { display: block; max-width: 100%; max-height: 60vh; margin: 0 auto; }
+.fv-text {
+  margin: 0;
+  padding: 12px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.fv-locked { cursor: default; opacity: 0.4; }
+.fv-locked:hover { background: transparent; color: inherit; }
+
+/* ------------------------------------------------------------- model badge */
+/* Under the status line, top right: which Claude model is answering. A
+   button, so a click or a pointing-hand dwell steps to the next model. */
+.model-badge {
+  position: absolute;
+  top: 24px;
+  right: 92px;
+  pointer-events: auto;
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, rgba(2, 10, 12, 0.5));
+  color: inherit;
+  font: inherit;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.model-badge:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.model-kicker { font-size: 8px; opacity: 0.5; }
+.model-name { font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--accent) 70%, white); }
+.model-sonnet .model-name { color: #ffd27a; }
+.model-opus .model-name { color: #d7a6ff; }
+/* ---------------------------------------------------------------- overlay */
+/* The desktop app's hand-as-mouse layer: transparent over the whole monitor,
+   click-through (the window ignores the mouse), only the skeleton and a chip. */
+html.overlay,
+html.overlay body,
+html.overlay #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+.ov-chip {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border: 1px solid rgba(25, 216, 210, 0.45);
+  background: rgba(2, 12, 14, 0.72);
+  color: #7ff3ee;
+  font-family: 'Chakra Petch', system-ui, sans-serif;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  pointer-events: none;
+  user-select: none;
+}
+.ov-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #19d8d2;
+  box-shadow: 0 0 8px #19d8d2;
+}
+/* folder blade — phone additions */
+.fv-source { font-size: 14px; }
+.fv-loading { margin-left: auto; font-size: 10px; opacity: 0.6; letter-spacing: 0.1em; }
+.fv-actions { display: flex; gap: 6px; }
+.fv-thumbwrap { position: relative; width: 100%; height: 56px; display: block; }
+.fv-thumbwrap .fv-thumb { height: 56px; }
+.fv-play {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  color: white;
+  text-shadow: 0 0 8px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+.fv-fileinfo { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 20px 0; }
+.fv-bigicon { font-size: 64px; line-height: 90px; height: 90px; }
+.fv-videothumb { max-height: 40vh; }

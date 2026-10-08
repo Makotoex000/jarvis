@@ -43,6 +43,9 @@ export type Vad = {
   /** Raise the trigger bar while JARVIS speaks, so his own playback leaking
    *  past echo cancellation does not register as the user talking. */
   setGuard: (on: boolean) => void
+  /** End the segment in progress now, as if the speaker had gone quiet.
+   *  Returns true if there was one — its audio arrives through onEnd. */
+  flush: () => boolean
   live: () => boolean
   /** Live internals, for the diagnostics panel. */
   meter: () => { energy: number; floor: number; threshold: number; speaking: boolean }
@@ -59,7 +62,9 @@ const TRIGGER_OVER_FLOOR = 2.6
 const GUARD_BOOST = 2.4
 /** Falling back below trigger×this ends the segment. Hysteresis stops a single
  *  dip mid-word from cutting a sentence in half. */
-const RELEASE_RATIO = 0.6
+// Was 0.6: low enough that a fan, a keyboard or breathing near the mic kept
+// a finished sentence "still speaking" and the turn waited on room noise.
+const RELEASE_RATIO = 0.75
 
 /** Sustained energy for this long confirms speech rather than a knock or click. */
 const START_MS = 110
@@ -75,7 +80,7 @@ const START_MS = 110
  * should always have been — a cheap "have they stopped making noise" — and the
  * shorter window gets the transcript moving sooner.
  */
-const SILENCE_MS = 650
+const SILENCE_MS = 500
 /** Nobody speaks one segment for this long; cut it and transcribe what we have. */
 const MAX_MS = 20000
 
@@ -109,12 +114,12 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
         ? 'Microphone access denied — voice input is unavailable.'
         : 'No microphone available.',
     )
-    return { stop: () => {}, setGuard: () => {}, live: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false }) }
+    return { stop: () => {}, setGuard: () => {}, flush: () => false, live: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false }) }
   }
 
   if (typeof MediaRecorder === 'undefined') {
     h.onError('This browser cannot record audio — voice input is unavailable.')
-    return { stop: () => {}, setGuard: () => {}, live: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false }) }
+    return { stop: () => {}, setGuard: () => {}, flush: () => false, live: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false }) }
   }
 
   const mime = pickMime()
@@ -142,7 +147,6 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   let speaking = false
   let speechStartedAt = 0
   let lastLoud = 0
-  let raf = 0
 
   const rms = (): number => {
     analyser.getFloatTimeDomainData(buf)
@@ -202,7 +206,6 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
 
   const tick = () => {
     if (stopped) return
-    raf = requestAnimationFrame(tick)
 
     const energy = rms()
     smoothEnergy += (energy - smoothEnergy) * 0.5
@@ -250,12 +253,16 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     }
   }
 
-  tick()
+  // A timer, not requestAnimationFrame. rAF stops dead whenever the window is
+  // hidden, minimised or behind others — and the desktop app spends most of
+  // its life exactly there, waiting for the global hotkey. A JARVIS that only
+  // hears you while you are looking at him is no use as an assistant.
+  const timer = setInterval(tick, 16)
 
   return {
     stop: () => {
       stopped = true
-      cancelAnimationFrame(raf)
+      clearInterval(timer)
       discardRecorder()
       try {
         source.disconnect()
@@ -266,6 +273,19 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     },
     setGuard: (on) => {
       guard = on
+    },
+    flush: () => {
+      if (!speaking) {
+        // Pre-rolling on an unconfirmed onset — too short to be words.
+        if (armedAt !== 0) {
+          armedAt = 0
+          discardRecorder()
+        }
+        return false
+      }
+      armedAt = 0
+      endSegment()
+      return true
     },
     live: () => !stopped,
     meter: () => ({ energy: smoothEnergy, floor, threshold, speaking }),

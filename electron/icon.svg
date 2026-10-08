@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#e9ffff"/>
+      <stop offset="35%" stop-color="#5cf2ef"/>
+      <stop offset="100%" stop-color="#0b6f73" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bg" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#062126"/>
+      <stop offset="100%" stop-color="#01060c"/>
+    </radialGradient>
+  </defs>
+  <circle cx="128" cy="128" r="124" fill="url(#bg)"/>
+  <circle cx="128" cy="128" r="112" fill="none" stroke="#19d8d2" stroke-width="6" opacity="0.9"/>
+  <circle cx="128" cy="128" r="96" fill="none" stroke="#19d8d2" stroke-width="2" opacity="0.5" stroke-dasharray="8 7"/>
+  <g fill="#19d8d2" opacity="0.85">
+    <path d="M128 40 L146 74 L110 74 Z"/>
+    <path d="M204 172 L166 172 L184 140 Z"/>
+    <path d="M52 172 L72 140 L90 172 Z"/>
+  </g>
+  <polygon points="128,70 178,156 78,156" fill="none" stroke="#7ff3ee" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="128" cy="128" r="44" fill="url(#glow)"/>
+  <circle cx="128" cy="128" r="18" fill="#f2ffff"/>
+</svg>

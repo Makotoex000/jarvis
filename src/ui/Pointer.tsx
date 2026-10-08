@@ -166,6 +166,27 @@ export function Pointer() {
         ctx.arc(cx, cy, ring, 0, Math.PI * 2)
         ctx.stroke()
 
+        if (hand.dwell > 0) {
+          // The dwell click, filling clockwise from twelve o'clock. When the
+          // arc closes, it clicks — so the user can see exactly how much longer
+          // to hold, and that moving off cancels it.
+          const r = ring + 7 * scale
+          ctx.globalAlpha = 0.25
+          ctx.strokeStyle = accent
+          ctx.lineWidth = 3 * scale
+          ctx.shadowBlur = 0
+          ctx.beginPath()
+          ctx.arc(cx, cy, r, 0, Math.PI * 2)
+          ctx.stroke()
+          ctx.globalAlpha = 1
+          ctx.strokeStyle = '#ffffff'
+          ctx.shadowColor = accent
+          ctx.shadowBlur = 12 * scale
+          ctx.beginPath()
+          ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + hand.dwell * Math.PI * 2)
+          ctx.stroke()
+        }
+
         if (hand.pinched) {
           // A filled core on contact. This is the only feedback that the press
           // actually fired, so it is deliberately unmistakable.

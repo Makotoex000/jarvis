@@ -6,16 +6,39 @@ import { BladeSweep, Blades } from './Blades'
 import { Effects } from './Effects'
 import { Pointer } from './Pointer'
 import { GestureGuide } from './GestureGuide'
+import { WAKE_WORD } from '../config'
+import { requestModel } from '../lib/brain'
 
 const statusText: Record<Phase, string> = {
   offline: 'OFFLINE',
   boot: 'INITIALISING',
-  dormant: 'STANDBY — SAY “HEY JARVIS”',
+  dormant: WAKE_WORD ? 'STANDBY — SAY “HEY JARVIS”' : 'STANDBY — PRESS SPACE',
   waking: 'ONLINE',
   listening: 'LISTENING',
   thinking: 'PROCESSING',
   tooling: 'ACCESSING SYSTEMS',
   speaking: 'RESPONDING',
+}
+
+/** Which Claude model is answering. Switched by voice ("troca pro Sonnet");
+ *  a click — or a dwell with a pointing hand — steps to the next one. */
+const MODEL_ORDER = ['haiku', 'sonnet', 'opus']
+
+function ModelBadge({ model }: { model: string }) {
+  const key = MODEL_ORDER.find((k) => model.includes(k)) ?? ''
+  const version = /(\d+)-(\d+)/.exec(model)
+  const label = key ? `${key.toUpperCase()}${version ? ` ${version[1]}.${version[2]}` : ''}` : model
+  const next = MODEL_ORDER[(MODEL_ORDER.indexOf(key) + 1) % MODEL_ORDER.length]
+  return (
+    <button
+      className={`model-badge model-${key || 'other'}`}
+      onClick={() => requestModel(next)}
+      title={`Modelo atual. Clique para trocar para ${next}, ou diga "troca pro ${next}".`}
+    >
+      <span className="model-kicker">MODEL</span>
+      <span className="model-name">{label}</span>
+    </button>
+  )
 }
 
 function Corner({ at }: { at: 'tl' | 'tr' | 'bl' | 'br' }) {
@@ -156,6 +179,7 @@ export function Hud() {
   const level = useStore((s) => s.level)
   const voice = useStore((s) => s.voice)
   const bootNote = useStore((s) => s.bootNote)
+  const model = useStore((s) => s.model)
   const gestures = useStore((s) => s.gestures)
   const looking = useStore((s) => s.looking)
   const ui = useStore((s) => s.ui)
@@ -205,6 +229,8 @@ export function Hud() {
             {phase === 'boot' && bootNote ? bootNote : statusText[phase]}
           </span>
         </div>
+
+        {model && <ModelBadge model={model} />}
       </header>
 
       {/* Left rail: which integrations are live */}
@@ -312,7 +338,12 @@ export function Hud() {
 
       <footer className="hud-bottom">
         <span className="hint">
-          say <b>“hey jarvis”</b> · <kbd>Space</kbd> to talk · <kbd>G</kbd> hands
+          {WAKE_WORD && (
+            <>
+              say <b>“hey jarvis”</b> ·{' '}
+            </>
+          )}
+          <kbd>Space</kbd> {WAKE_WORD ? 'to talk' : 'talk / stop'} · <kbd>G</kbd> hands
           {voice && (
             <>
               {' · '}

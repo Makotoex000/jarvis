@@ -13,13 +13,14 @@ import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as kokoro from './lib/kokoro'
-import { TTS_ENGINE } from './config'
+import { TTS_ENGINE, WAKE_WORD } from './config'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
   warm,
   interrupt,
   watchServers,
+  watchModel,
   watchPanels,
   watchBlades,
   watchCapture,
@@ -48,12 +49,20 @@ import { env } from './config'
 
 /** How long to wait for someone to start speaking after he wakes. Generous:
  *  people say his name and *then* think about what they wanted. */
-const AWAIT_SPEECH_MS = 14000
+const AWAIT_SPEECH_MS = 10000
 
 /** After an answer, how long the mic stays open for a follow-up before he
  *  drops back to standby. Long enough that you don't have to say the name
  *  again to continue a thought. */
-const FOLLOW_UP_MS = 11000
+const FOLLOW_UP_MS = 10000
+
+/** After an answer that ends in a question ("Qual dos Franciscos?"), the mic
+ *  stays open longer: he is waiting on the user, and the task with him. */
+const QUESTION_FOLLOW_UP_MS = 20000
+
+/** After the talk key ends a turn early, how long to wait for the last words
+ *  to come back from the transcriber before giving up. */
+const FINISH_GRACE_MS = 6000
 
 /** crypto.randomUUID needs a secure context, which a LAN address over plain
  *  http is not. Not worth failing a whole turn over an id. */
@@ -68,6 +77,29 @@ const NAME = '(?:jarvis|jarvys|jervis|travis|jarviss|java\'s|jarv)'
 const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Jarvis, what's the weather". */
 const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+
+/**
+ * The user's words, plus — when they cut him off — what he had been saying.
+ *
+ * The bridge session remembers the question, but not reliably how much of the
+ * answer was actually spoken before the interruption: the model may have
+ * written three paragraphs of which the user heard one sentence. Only the
+ * sentences that really played are passed on, so he picks up from what the
+ * user heard rather than from what he wrote. The persona prompt (bridge) says
+ * how to use this; the marker itself is never spoken.
+ */
+function withContext(said: string, prior: { question: string; heard: string } | null): string {
+  if (!prior) return said
+  const heard = prior.heard.trim()
+  return (
+    `[INTERRUPTED — you were answering "${prior.question}". ` +
+    (heard
+      ? `The user heard you say: "${heard}" — and then cut in.`
+      : 'They cut in before you had said anything.') +
+    ']\n' +
+    said
+  )
+}
 
 export default function App() {
   const store = useStore
@@ -85,6 +117,13 @@ export default function App() {
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
+  /** The answer currently being given, until it has been spoken in full. */
+  const answer = useRef<{
+    question: string
+    spk: ReturnType<typeof createSpeaker>
+  } | null>(null)
+  /** An answer the user interrupted, waiting to be handed to the next turn. */
+  const cutOff = useRef<{ question: string; heard: string } | null>(null)
 
   // -- helpers --------------------------------------------------------------
 
@@ -94,6 +133,14 @@ export default function App() {
   }
 
   const silence = () => {
+    // An answer cut off part way is remembered, so whatever the user says next
+    // is read in the light of it — the way a person who was interrupted still
+    // knows what they were saying.
+    const live = answer.current
+    if (live && live.spk === speaker.current) {
+      cutOff.current = { question: live.question, heard: live.spk.heard() }
+    }
+    answer.current = null
     speaker.current?.cancel()
     speaker.current = null
   }
@@ -101,6 +148,8 @@ export default function App() {
   const goDormant = () => {
     clearIdle()
     silence()
+    // Standing down ends the conversation; nothing is left hanging over it.
+    cutOff.current = null
     turn.current++
     const s = store.getState()
     s.setCaption('')
@@ -111,6 +160,17 @@ export default function App() {
     s.setPhase('dormant')
   }
 
+  /** The listening window ran out. Never mid-sentence, though: if the user is
+   *  still talking, or their words are still being transcribed, look again
+   *  shortly instead of cutting them off. */
+  const idleOut = () => {
+    if (voice.current?.busy()) {
+      idleTimer.current = setTimeout(idleOut, 1500)
+      return
+    }
+    goDormant()
+  }
+
   /** Open the mic and wait. `window` is how long before he gives up. */
   const listen = (window: number) => {
     clearIdle()
@@ -118,7 +178,18 @@ export default function App() {
     s.setCaption('')
     s.setPhase('listening')
     sfx.play('listen')
-    idleTimer.current = setTimeout(goDormant, window)
+    idleTimer.current = setTimeout(idleOut, window)
+  }
+
+  /** The talk key, pressed while he is listening: "I'm done". Send whatever
+   *  is being said right now, or stand down if nothing was. */
+  const stopListening = () => {
+    if (voice.current?.finish()) {
+      clearIdle()
+      idleTimer.current = setTimeout(idleOut, FINISH_GRACE_MS)
+      return
+    }
+    goDormant()
   }
 
   // -- one turn -------------------------------------------------------------
@@ -128,6 +199,15 @@ export default function App() {
     const stale = () => mine !== turn.current
 
     clearIdle()
+    // A new question always silences the previous answer. Not every new turn
+    // arrives through onSpeechStart: a question asked right after another one
+    // is transcribed while he is already thinking or talking, and lands here
+    // directly. Without this the old speaker was simply orphaned — the stale
+    // turn returns early and never cancels it — so both answers played at once.
+    // (ask() below supersedes the old turn on the bridge side.)
+    silence()
+    const prior = cutOff.current
+    cutOff.current = null
     const s = store.getState()
     // Last turn's panels and blades go now, before the new answer starts
     // putting its own up. Anything the model marked sticky survives.
@@ -139,15 +219,17 @@ export default function App() {
 
     const spk = createSpeaker()
     speaker.current = spk
+    answer.current = { question: said, spk }
     sfx.duck(true)
     music.duck(true)
 
     const turnId = newId()
     let started = false
     let filled = false
+    let replyText = ''
 
     try {
-      const { text } = await ask(said, history.current, {
+      const { text } = await ask(withContext(said, prior), history.current, {
         onText: (delta) => {
           if (stale()) return
           if (!started) {
@@ -183,6 +265,7 @@ export default function App() {
       })
 
       if (stale()) return
+      replyText = text
 
       // The bridge keeps conversation state in its own session, so history is
       // only threaded through on the direct path.
@@ -196,6 +279,8 @@ export default function App() {
 
       await spk.end()
       if (stale()) return
+      // Spoken in full — nothing to pick back up.
+      if (answer.current?.spk === spk) answer.current = null
       sfx.play('done')
     } catch (err) {
       if (stale()) return
@@ -206,14 +291,16 @@ export default function App() {
         .setError(err instanceof Error ? err.message : 'Something went wrong.')
     } finally {
       if (!stale()) {
+        if (answer.current?.spk === spk) answer.current = null
         speaker.current = null
         sfx.duck(false)
         music.duck(false)
         store.getState().setActiveTool(null)
         music.working(false)
         // Stay open. Having to say his name again to add one more sentence is
-        // the difference between a conversation and a vending machine.
-        listen(FOLLOW_UP_MS)
+        // the difference between a conversation and a vending machine. Longer
+        // when he has just asked something.
+        listen(/\?\s*$/.test(replyText) ? QUESTION_FOLLOW_UP_MS : FOLLOW_UP_MS)
       }
     }
   }
@@ -227,7 +314,8 @@ export default function App() {
       case 'boot':
         return 'deaf'
       case 'dormant':
-        return 'wake'
+        // Without the wake word nothing in standby is transcribed at all.
+        return WAKE_WORD ? 'wake' : 'deaf'
       case 'waking':
       case 'listening':
         return 'command'
@@ -362,6 +450,7 @@ export default function App() {
     s.setPhase('boot')
 
     watchServers((servers) => store.getState().setConnected(servers))
+    watchModel((model) => store.getState().setModel(model))
     watchPanels((panel) => store.getState().pushPanel(panel))
     watchBlades((blade) => store.getState().pushBlade(blade))
 
@@ -659,11 +748,16 @@ export default function App() {
         return
       }
 
-      // Space starts a turn without the wake word. Worth using while filming so
-      // a missed wake word doesn't cost a take.
+      // Space is the talk key, and it toggles: press to start listening, press
+      // again to stop (sending whatever was said). Pressed while he is
+      // thinking or talking, it cuts him off and listens instead.
       if (e.code !== 'Space' || e.repeat) return
       e.preventDefault()
+      talk()
+    }
 
+    /** The talk key — Space here, or the desktop app's global hotkey. */
+    const talk = () => {
       const phase = store.getState().phase
       if (phase === 'offline') {
         void powerOn()
@@ -676,15 +770,31 @@ export default function App() {
       ) {
         onSpeechStart()
         listen(AWAIT_SPEECH_MS)
+      } else if (phase === 'waking' || phase === 'listening') {
+        stopListening()
       } else {
-        onWake('')
+        // Straight to listening — no spoken "Yes, sir?" first. The greeting
+        // was a full text-to-speech round trip standing between the key and
+        // the microphone.
+        store.getState().setError(null)
+        sfx.play('wake')
+        listen(AWAIT_SPEECH_MS)
       }
     }
     window.addEventListener('keydown', onKey)
+    // The desktop app (electron/main.cjs) raises these: its global hotkey
+    // works from any program, and it powers JARVIS on at launch.
+    const onPowerOn = () => {
+      if (store.getState().phase === 'offline') void powerOn()
+    }
+    window.addEventListener('jarvis-talk', talk)
+    window.addEventListener('jarvis-poweron', onPowerOn)
 
     return () => {
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('jarvis-talk', talk)
+      window.removeEventListener('jarvis-poweron', onPowerOn)
       clearIdle()
       if (voicePoll.current) clearInterval(voicePoll.current)
       voice.current?.stop()

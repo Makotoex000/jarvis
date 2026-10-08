@@ -39,6 +39,9 @@ type Speaker = {
   cancel: () => void
   /** 0..1 output loudness for the visualiser. */
   level: () => number
+  /** Every sentence that actually started playing, in order — what the user
+   *  has heard so far, as opposed to everything the model has written. */
+  heard: () => string
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +348,7 @@ export function createSpeaker(): Speaker {
   let currentAudio: HTMLAudioElement | null = null
   let nativeInFlight = false
   let drained: Array<() => void> = []
+  const played: string[] = []
 
   const settleDrained = () => {
     const waiting = drained
@@ -429,6 +433,7 @@ export function createSpeaker(): Speaker {
     try {
       const url = item.audio ? await item.audio : null
       if (cancelled) return
+      played.push(item.text)
       // A failed generation is not a failed turn — drop to the system voice.
       if (url) {
         await playUrl(url, item.text)
@@ -733,6 +738,7 @@ export function createSpeaker(): Speaker {
       settleDrained()
     },
     level: () => outLevel,
+    heard: () => played.join(' '),
   }
 }
 

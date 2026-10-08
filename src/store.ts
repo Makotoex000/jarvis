@@ -39,9 +39,11 @@ export type Panel = {
 export type Blade = {
   id: string
   title: string
-  kind: 'article' | 'image' | 'gallery' | 'video' | 'embed' | 'markup' | 'camera'
-  /** article / image / video / embed. */
+  kind: 'article' | 'image' | 'gallery' | 'video' | 'embed' | 'markup' | 'camera' | 'folder'
+  /** article / image / video / embed — and, for folder, the folder's path. */
   url?: string
+  /** folder only: whose disk — this PC (default) or the phone, over ADB. */
+  source?: 'pc' | 'phone'
   /** gallery. */
   images?: string[]
   /** markup — sanitised exactly as a panel body is. */
@@ -222,6 +224,9 @@ type State = {
   connected: string[]
   /** Name of the speech-synthesis voice in use, shown in the HUD. */
   voice: string
+  /** The Claude model answering, as the bridge reports it. */
+  model: string
+  setModel: (m: string) => void
   /** Whether the camera is on and hands are being tracked. Store-backed rather
    *  than read off the tracker, because the indicator has to re-render. */
   gestures: boolean
@@ -279,6 +284,8 @@ export const useStore = create<State>((set) => ({
   error: null,
   connected: [],
   voice: '',
+  model: '',
+  setModel: (model) => set({ model }),
   gestures: false,
   looking: null,
   panels: [],

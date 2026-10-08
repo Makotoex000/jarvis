@@ -159,6 +159,21 @@ export const WAKE_ENGINE: 'speech' | 'porcupine' = env.porcupineKey
   ? 'porcupine'
   : 'speech'
 
+/**
+ * Whether "Hey Jarvis" wakes him at all. Off by default: the talk key (Space)
+ * toggles listening instead, and in standby the microphone is not transcribed —
+ * which also stops every room noise being sent to ElevenLabs Scribe.
+ * Set VITE_WAKE_WORD=true in .env.local to bring the wake word back.
+ */
+export const WAKE_WORD = str(import.meta.env.VITE_WAKE_WORD) === 'true'
+
+/**
+ * Language for the keyless browser recogniser (Chrome's SpeechRecognition),
+ * which only understands one language at a time. ElevenLabs Scribe ignores
+ * this — it detects the language on every utterance by itself.
+ */
+export const SPEECH_LANG = str(import.meta.env.VITE_SPEECH_LANG) ?? 'pt-BR'
+
 // ---------------------------------------------------------------------------
 // MCP servers
 // ---------------------------------------------------------------------------

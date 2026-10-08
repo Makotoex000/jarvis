@@ -35,6 +35,7 @@ type Frame = {
   seconds?: number
   when?: string
   servers?: Array<string | { name?: string }>
+  model?: string
 }
 
 /** Every question gets an id so its answer can be told from anyone else's. */
@@ -108,6 +109,21 @@ export function watchUi(fn: (op: string, args: any) => void) {
  *                   everything said so far is gone as far as JARVIS knows.
  *   'reconnected' — we're back, on a fresh session with no memory of the above.
  */
+/** Which Claude model is answering — announced on connect and on every switch. */
+let onModel: ((model: string) => void) | null = null
+let lastModel = ''
+export function watchModel(fn: (model: string) => void) {
+  onModel = fn
+  if (lastModel) fn(lastModel)
+}
+
+/** Ask the bridge to switch models (the HUD badge, clicked). */
+export function requestModel(model: string) {
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: 'set_model', model }))
+  }
+}
+
 export type ConnectionState = 'open' | 'lost' | 'reconnected'
 let onConnection: ((state: ConnectionState) => void) | null = null
 export function watchConnection(fn: (state: ConnectionState) => void) {
@@ -177,6 +193,9 @@ function dispatch(ws: WebSocket) {
         .filter(Boolean)
       onServers?.(servers)
       firstReady.resolve()
+    } else if (msg.type === 'model' && msg.model) {
+      lastModel = msg.model
+      onModel?.(msg.model)
     } else if (msg.type === 'panel' && msg.panel) {
       onPanel?.(msg.panel)
     } else if (msg.type === 'blade' && msg.blade) {

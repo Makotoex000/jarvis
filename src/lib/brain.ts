@@ -44,6 +44,14 @@ export function watchServers(fn: (servers: string[]) => void): void {
   if (usingBridge) bridge.watchServers(fn)
 }
 
+/** The Claude model currently answering, and a way to change it (bridge only). */
+export function watchModel(fn: (model: string) => void): void {
+  if (usingBridge) bridge.watchModel(fn)
+}
+export function requestModel(model: string): void {
+  if (usingBridge) bridge.requestModel(model)
+}
+
 /** HUD panels are pushed mid-turn by the `display` tool, not returned by ask(). */
 export function watchPanels(fn: (panel: Panel) => void): void {
   if (usingBridge) bridge.watchPanels(fn)

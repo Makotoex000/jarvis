@@ -1,4 +1,4 @@
-import { BRIDGE_HTTP_URL } from '../config'
+import { BRIDGE_HTTP_URL, SPEECH_LANG } from '../config'
 import { getMic } from './audio'
 import { speakingNow, speakingSince } from './tts'
 import { startVad, type Vad } from './vad'
@@ -55,6 +55,13 @@ export type Voice = {
   stop: () => void
   /** True while a recogniser is actually running. */
   live: () => boolean
+  /** True while the user is mid-utterance or their words are still in flight
+   *  (being transcribed, or held by the assembler). */
+  busy: () => boolean
+  /** The talk key was pressed again: end what is being said now and send it,
+   *  without waiting for the silence gap. Returns false if there was nothing
+   *  to send, so the caller can simply stand down. */
+  finish: () => boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -123,7 +130,7 @@ function afterWake(text: string): string {
  * last word of a real request.
  */
 const CONTINUES =
-  /\b(and|or|but|so|because|since|if|when|while|that|which|who|whose|to|of|in|on|at|by|for|with|from|about|into|onto|over|under|between|through|the|a|an|my|your|his|her|its|our|their|is|are|was|were|be|been|do|does|did|have|has|had|can|could|would|should|will|shall|might|must|like|than|then|as|very|really|just|some|any|all|both|either|neither)$/i
+  /(?:^|\s)(and|or|but|so|because|since|if|when|while|that|which|who|whose|to|of|in|on|at|by|for|with|from|about|into|onto|over|under|between|through|the|a|an|my|your|his|her|its|our|their|is|are|was|were|be|been|do|does|did|have|has|had|can|could|would|should|will|shall|might|must|like|than|then|as|very|really|just|some|any|all|both|either|neither|e|ou|mas|porque|pois|que|se|quando|enquanto|como|de|do|da|dos|das|em|no|na|nos|nas|para|pra|pro|por|pelo|pela|com|sem|sobre|entre|até|o|os|as|um|uma|uns|umas|meu|minha|seu|sua|esse|essa|este|esta|aquele|aquela|é|são|foi|era|está|tá|vai|vou|quero|queria)$/i
 
 /** Trailing punctuation a transcriber emits mid-thought. */
 const TRAILS = /[,;:–—-]$/
@@ -184,6 +191,10 @@ type Assembler = {
   feed: (text: string, active: boolean) => void
   /** Send whatever is held right now, if anything. */
   flush: () => void
+  /** What looked like more speech turned out to be nothing (a breath, a
+   *  click, a cough that transcribed empty). Decide on what is held now,
+   *  instead of waiting out the long "still talking" hold. */
+  settle: () => void
   /** Throw away whatever is held — used when he stands down. */
   cancel: () => void
   held: () => string
@@ -210,6 +221,21 @@ function makeAssembler(h: {
     if (text) h.emit(text)
   }
 
+  /** Wait as long as the words call for, then send. */
+  const decide = () => {
+    clear()
+    const wait = Math.min(
+      holdFor(held),
+      Math.max(0, MAX_HOLD_MS - (Date.now() - firstAt)),
+    )
+    diag.waitedMs = wait
+    if (wait === 0) {
+      fire()
+      return
+    }
+    timer = setTimeout(fire, wait)
+  }
+
   return {
     feed(text, active) {
       if (!text.trim()) return
@@ -222,24 +248,20 @@ function makeAssembler(h: {
       clear()
 
       // Already talking again. Decide nothing now — the next transcript is
-      // part of this same sentence and will bring more of it.
+      // part of this same sentence and will bring more of it. If that next
+      // segment turns out to be noise, settle() cuts this hold short; the
+      // long timer is only the backstop.
       if (active) {
         timer = setTimeout(fire, MAX_HOLD_MS)
         return
       }
 
-      const wait = Math.min(
-        holdFor(held),
-        Math.max(0, MAX_HOLD_MS - (Date.now() - firstAt)),
-      )
-      diag.waitedMs = wait
-      if (wait === 0) {
-        fire()
-        return
-      }
-      timer = setTimeout(fire, wait)
+      decide()
     },
     flush: fire,
+    settle() {
+      if (held) decide()
+    },
     cancel() {
       clear()
       held = ''
@@ -396,7 +418,7 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
         ? 'Microphone access denied — voice input is unavailable.'
         : 'No microphone available.',
     )
-    return { stop: () => {}, live: () => false }
+    return { stop: () => {}, live: () => false, busy: () => false, finish: () => false }
   }
   diag.engine = caps().stt ? 'elevenlabs' : 'browser'
   return caps().stt ? startElevenVoice(h) : startBrowserVoice(h)
@@ -422,6 +444,16 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
    */
   const pendingAudio: Blob[] = []
   let draining = false
+  /** finish() was called: send the assembled text as soon as the queue drains. */
+  let finishing = false
+  /** finish() cut a segment whose audio has not reached onEnd yet. */
+  let awaitingBlob = false
+
+  const settleFinish = () => {
+    if (!finishing || awaitingBlob || draining || pendingAudio.length) return
+    finishing = false
+    assemble.flush()
+  }
 
   /**
    * Transcripts become turns here rather than one-per-segment.
@@ -463,11 +495,19 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
         return
       }
       const { text } = (await res.json()) as { text?: string }
-      const said = (text ?? '').trim()
+      // Sound-event tags — "(risos)", "[music]", "(background noise)" — are
+      // not words, and a segment that was only a tag was only noise.
+      const said = (text ?? '')
+        .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
       diag.lastError = ''
 
-      if (!said) {
+      // The "more speech" that was holding a sentence open was nothing after
+      // all. Send the sentence now rather than waiting out the hold.
+      if (!said || !/[\p{L}\p{N}]/u.test(said)) {
         drop('nothing intelligible in the segment')
+        if (!vad?.meter().speaking) assemble.settle()
         return
       }
 
@@ -475,6 +515,7 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
       // threshold stops most of it at the door; this catches the rest.
       if (isEcho(said, speakingNow())) {
         drop('echo of his own voice')
+        if (!vad?.meter().speaking) assemble.settle()
         return
       }
 
@@ -515,6 +556,7 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
     } finally {
       draining = false
     }
+    settleFinish()
   }
 
   vad = await startVad({
@@ -539,6 +581,7 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
       }
     },
     onEnd: (blob) => {
+      awaitingBlob = false
       pendingAudio.push(blob)
       void drain()
     },
@@ -582,6 +625,24 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
       diag.running = false
     },
     live: () => vad?.live() ?? false,
+    busy: () =>
+      (vad?.meter().speaking ?? false) ||
+      awaitingBlob ||
+      draining ||
+      pendingAudio.length > 0 ||
+      Boolean(assemble.held()),
+    finish: () => {
+      // Set before flushing: endSegment can deliver the blob synchronously.
+      awaitingBlob = true
+      const cut = vad?.flush() ?? false
+      if (!cut) awaitingBlob = false
+      if (!cut && !draining && !pendingAudio.length && !assemble.held()) {
+        return false
+      }
+      finishing = true
+      settleFinish()
+      return true
+    },
   }
 }
 
@@ -604,7 +665,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition
   if (!Ctor) {
     h.onError('This browser has no speech recognition — use Chrome or Edge, or add an ElevenLabs key.')
-    return { stop: () => {}, live: () => false }
+    return { stop: () => {}, live: () => false, busy: () => false, finish: () => false }
   }
 
   let stopped = false
@@ -760,7 +821,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     rec = new Ctor()
     rec.continuous = true
     rec.interimResults = true
-    rec.lang = 'en-GB'
+    rec.lang = SPEECH_LANG
     rec.onstart = () => {
       running = true
       diag.running = true
@@ -827,5 +888,12 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       }
     },
     live: () => running,
+    busy: () => Boolean(`${settled}${interim}`.trim() || assemble.held()),
+    finish: () => {
+      if (!`${settled}${interim}`.trim() && !assemble.held()) return false
+      emit()
+      assemble.flush()
+      return true
+    },
   }
 }
