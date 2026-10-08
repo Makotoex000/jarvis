@@ -224,6 +224,19 @@ export async function handleFs(req, res, cors, { roots, originOk }) {
       json(res, cors, 200, { places: places(roots) })
       return true
     }
+    if (req.method === 'POST' && url.pathname === '/fs/send-to-phone') {
+      // Effectful like /fs/open: only from the app's own page, only as JSON.
+      if (!originOk || !String(req.headers['content-type'] ?? '').includes('application/json')) {
+        json(res, cors, 403, { error: 'forbidden' })
+        return true
+      }
+      const { path } = await readJson(req)
+      const real = await confine(roots, path)
+      const { pcToPhone } = await import('./phonefs.mjs')
+      const remote = await pcToPhone(real)
+      json(res, cors, 200, { ok: true, message: `Enviado para o celular: ${remote.replace('/sdcard/', '')}` })
+      return true
+    }
     if (req.method === 'POST' && url.pathname === '/fs/open') {
       // The one effectful call: only from the app's own page, only as JSON.
       if (!originOk || !String(req.headers['content-type'] ?? '').includes('application/json')) {

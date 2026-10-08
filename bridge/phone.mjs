@@ -462,6 +462,9 @@ export async function phoneExecOut(args, opts = {}) {
 export async function phonePull(remote, local) {
   return adb(['-s', await serial(), 'pull', remote, local], { timeout: 10 * 60_000 })
 }
+export async function phonePush(local, remote) {
+  return adb(['-s', await serial(), 'push', local, remote], { timeout: 10 * 60_000 })
+}
 
 // ---------------------------------------------------------------------- apps
 
@@ -1083,6 +1086,32 @@ Set \`look: true\` to get the text on screen at the end, to confirm without a sc
           try {
             const shown = await showFolder(target)
             return ok(`Showing the phone's ${shown} on the interface. The user browses it from there.`)
+          } catch (err) {
+            return fail(err)
+          }
+        },
+      ),
+
+      tool(
+        'phone_send_file',
+        'Send a file or folder FROM THE PC TO THE PHONE ("manda esse PDF pro celular", "passa as fotos da pasta X pro meu telefone"). It lands in Download/JARVIS on the phone; photos and videos appear in the gallery. `path` is a full PC path (find it first with Glob if you only know the name), or ~ / Downloads / Documentos / Área de Trabalho relative. Only files under the user\'s own folders.',
+        { path: z.string(), folder: loose(z.string()).describe('Phone folder, default /sdcard/Download/JARVIS.') },
+        async ({ path, folder }) => {
+          try {
+            const { resolvePlace } = await import('./pc.mjs')
+            const { homedir } = await import('node:os')
+            const { existsSync: exists } = await import('node:fs')
+            let local = resolvePlace(path)
+            // "Downloads\relatorio.pdf" style: a place name with a file under it.
+            const m = /^([^\\/]+)[\\/](.+)$/.exec(String(path))
+            if (!exists(local) && m) local = `${resolvePlace(m[1])}\\${m[2]}`
+            if (!exists(local)) return fail(`Nothing at ${local} on the PC.`)
+            if (!local.toLowerCase().startsWith(homedir().toLowerCase())) {
+              return fail('Only files inside the user\'s own folders can be sent.')
+            }
+            const { pcToPhone } = await import('./phonefs.mjs')
+            const remote = await pcToPhone(local, folder || undefined)
+            return ok(`Sent to the phone: ${remote}`)
           } catch (err) {
             return fail(err)
           }

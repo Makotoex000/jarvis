@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, posix } from 'node:path'
-import { phoneExecOut, phonePull, phoneShell, shQuote as q } from './phone.mjs'
+import { statSync } from 'node:fs'
+import { basename } from 'node:path'
+import { phoneExecOut, phonePull, phonePush, phoneShell, shQuote as q } from './phone.mjs'
 import { openPath } from './pc.mjs'
 
 /**
@@ -225,6 +227,28 @@ export async function phoneToPc(asked, { open = true } = {}) {
   const local = join(dest, posix.basename(file))
   if (open) await openPath(local)
   return local
+}
+
+/** Biggest file sent to the phone in one go — a sanity limit, not a technical one. */
+const MAX_SEND = 4 * 1024 ** 3
+
+/**
+ * Copy a file (or a whole folder) from the PC to the phone, into
+ * Download/JARVIS by default, and tell Android's media index about it so
+ * photos and videos show up in the gallery straight away.
+ */
+export async function pcToPhone(localPath, destDir = '/sdcard/Download/JARVIS') {
+  const info = statSync(localPath)
+  if (info.isFile() && info.size > MAX_SEND) throw new Error('Arquivo grande demais (mais de 4 GB).')
+  const dir = confine(destDir)
+  await phoneShell(`mkdir -p ${q(dir)}`)
+  await phonePush(localPath, `${dir}/`)
+  const remote = `${dir}/${basename(localPath)}`
+  // Ask the media scanner to index it; harmless for non-media files.
+  await phoneShell(
+    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d ${q(`file://${remote.replace('/sdcard', '/storage/emulated/0')}`)}`,
+  ).catch(() => {})
+  return remote
 }
 
 /** Open a file on the phone itself, in whatever app handles its type. */

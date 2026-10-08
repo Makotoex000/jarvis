@@ -177,9 +177,9 @@ export const FolderView = memo(function FolderView({ start, source = 'pc' }: { s
           .catch(() => preview_({ kind: 'text', entry, text: null, error: 'Falha ao ler.' }))
         return
       }
-      // A phone file that cannot be shown here: ask where to open it.
-      if (phone) return preview_({ kind: 'file', entry })
-      void openFile(entry)
+      // A file that cannot be shown here: offer what can be done with it —
+      // open it, or move it across to the other device.
+      preview_({ kind: 'file', entry })
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [go, openFile, phone],
@@ -197,6 +197,22 @@ export const FolderView = memo(function FolderView({ start, source = 'pc' }: { s
     })
   }
 
+  /** PC → phone, into Download/JARVIS. */
+  const sendToPhone = useCallback(async (entry: Entry) => {
+    note_(`Enviando ${entry.name} para o celular…`)
+    try {
+      const r = await fetch(`${BRIDGE_HTTP_URL}/fs/send-to-phone`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: entry.path }),
+      })
+      const d = await r.json().catch(() => ({}))
+      note_(r.ok ? d.message : (d.error ?? 'Não foi possível enviar.'))
+    } catch {
+      note_('Não foi possível enviar.')
+    }
+  }, [])
+
   const actions = (entry: Entry) =>
     phone ? (
       <span className="fv-actions">
@@ -204,7 +220,10 @@ export const FolderView = memo(function FolderView({ start, source = 'pc' }: { s
         <button className="bl-btn" onClick={() => void openFile(entry, 'pc')}>copiar para o PC</button>
       </span>
     ) : (
-      <button className="bl-btn" onClick={() => void openFile(entry)}>abrir</button>
+      <span className="fv-actions">
+        <button className="bl-btn" onClick={() => void openFile(entry)}>abrir</button>
+        <button className="bl-btn" onClick={() => void sendToPhone(entry)}>enviar para o celular</button>
+      </span>
     )
 
   return (
