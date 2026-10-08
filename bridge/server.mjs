@@ -25,6 +25,7 @@ import { handleFs, checkFolder } from './files.mjs'
 import { desktopServer, warmDesktop, DESKTOP_READ_TOOLS, handleInput } from './desktop.mjs'
 import { phoneServer, warmPhone, PHONE_READ_TOOLS } from './phone.mjs'
 import { scheduleServer, startScheduler } from './scheduler.mjs'
+import { memoryServer, memoryPrompt } from './memory.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
 import { homedir, tmpdir } from 'node:os'
@@ -158,6 +159,24 @@ const nowLabel = () =>
   new Date().toLocaleString('pt-BR', {
     weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
   })
+
+/**
+ * Which language the user just spoke, from the words themselves.
+ *
+ * The persona says to answer in the user's language, and a big model does.
+ * Haiku drifts: after a few tool results — which are written in English — it
+ * answers a Portuguese question in English. Naming the language on every
+ * message, right next to the words, holds it. A tally of common function
+ * words is enough; there are only two languages in play.
+ */
+const PT = /\b(o|a|os|as|um|uma|de|do|da|que|não|nao|é|e|pra|para|com|meu|minha|você|voce|eu|isso|esse|essa|no|na|tá|ta|por|favor|qual|quem|como|onde|quando|abre|manda|mostra|liga|toca)\b/gi
+const EN = /\b(the|a|an|is|are|you|your|my|what|who|how|where|when|please|open|send|show|play|turn|to|of|and|it|this|that|can|could)\b/gi
+function spokenLanguage(text) {
+  const t = String(text).replace(/\[[^\]]*\]/g, ' ')
+  const pt = (t.match(PT) ?? []).length + (/[ãõçáéíóúâêô]/i.test(t) ? 2 : 0)
+  const en = (t.match(EN) ?? []).length
+  return en > pt ? 'en' : 'pt'
+}
 
 /** Every open interface, so a scheduled task can report back to whoever is looking. */
 const clients = new Set()
@@ -321,7 +340,9 @@ function decideTool(name) {
     // without them JARVIS has no display at all. They also have to be named
     // here rather than left to the verb rules below, which read `ui_theme` as
     // a write and would hold the whole surface back behind ALLOW_WRITES.
-    if (['jarvis', 'jarvis_ui', 'jarvis_model', 'jarvis_shell'].includes(server)) return true
+    // Memory is a local notes file about the user — reading and writing it
+    // touches nothing else.
+    if (['jarvis', 'jarvis_ui', 'jarvis_model', 'jarvis_shell', 'jarvis_memory'].includes(server)) return true
 
     // The browser server gates itself, at construction: chromeServer() only
     // builds the acting tools — click, type, form input, close tab — when
@@ -467,7 +488,8 @@ paying and deleting: only when explicitly asked.
 LATER. "No dia 12 manda pro Lucas...", "amanhã às oito...", "daqui a vinte
 minutos..." are scheduled tasks: schedule_whatsapp for messages,
 schedule_task for anything else. Every message starts with [agora: ...] —
-count dates from it, and never read that note aloud. Confirm with the day and
+count dates from it — and a note naming the language to answer in; follow
+it, and never read either note aloud. Confirm with the day and
 time spelled out ("Agendado para quarta-feira, doze de novembro, às nove da
 manhã"). If they gave no time and it matters, ask. Tasks run only while
 JARVIS is running; PC clicks and typing also need the PC unlocked at that
@@ -1187,7 +1209,8 @@ async function runInstruction(text) {
         jarvis_phone: phoneServer(),
         ...(process.platform === 'win32' ? { jarvis_desktop: desktopServer() } : {}),
       },
-      systemPrompt: SYSTEM_PROMPT,
+      // Read at the start of each conversation, so notes saved in earlier ones are known.
+      systemPrompt: SYSTEM_PROMPT + memoryPrompt(),
       cwd: homedir(),
       settingSources: [],
       model: currentModel,
@@ -1344,7 +1367,13 @@ wss.on('connection', (socket, req) => {
         // The date and time ride along with every message: "amanhã", "daqui a
         // dez minutos" and "dia 12" all need a today to count from, and the
         // model has no clock of its own.
-        message: { role: 'user', content: `[agora: ${nowLabel()}]\n${text}` },
+        message: {
+          role: 'user',
+          content:
+            `[agora: ${nowLabel()}] ` +
+            (spokenLanguage(text) === 'en' ? '[the user spoke English: reply in English]' : '[o usuário falou em português: responda em português]') +
+            `\n${text}`,
+        },
         parent_tool_use_id: null,
       }
     }
@@ -1464,6 +1493,8 @@ wss.on('connection', (socket, req) => {
     // Same for switching models: the HUD badge already shows the change.
     if (name.startsWith('mcp__jarvis_model__')) return
     if (name.startsWith('mcp__jarvis_shell__')) return
+    // Taking a note is not work to announce ("um momento, senhor").
+    if (name.startsWith('mcp__jarvis_memory__')) return
     if (decideTool(name)) return sendTurn({ type: 'tool', name })
     if (id) heldTools.set(id, name)
   }
@@ -1591,12 +1622,15 @@ wss.on('connection', (socket, req) => {
         }),
         // Tasks for later — see scheduler.mjs.
         jarvis_schedule: scheduleServer(),
+        // What he knows about the user, across restarts — see memory.mjs.
+        jarvis_memory: memoryServer(),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk
       // of input tokens on every turn. Replacing it makes the persona stick,
       // keeps answers short enough to speak, and cuts cost per turn.
-      systemPrompt: SYSTEM_PROMPT,
+      // Read at the start of each conversation, so notes saved in earlier ones are known.
+      systemPrompt: SYSTEM_PROMPT + memoryPrompt(),
       // Run from the home directory so project-scoped MCP servers don't shadow
       // the global ones, and so file tools have a sane root.
       cwd: homedir(),
