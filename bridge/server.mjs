@@ -29,6 +29,8 @@ import { memoryServer, memoryPrompt } from './memory.mjs'
 import { matchReflex, timeSentence, dateSentence } from './reflex.mjs'
 import { pcMedia, pcOpenAppStrict } from './pc.mjs'
 import { phoneMediaKey, phoneOpenApp, lockPhone } from './phone.mjs'
+import { spotifyServer, handleSpotifyCallback } from './spotify.mjs'
+import { foregroundInfo } from './desktop.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
 import { homedir, tmpdir } from 'node:os'
@@ -345,7 +347,8 @@ function decideTool(name) {
     // a write and would hold the whole surface back behind ALLOW_WRITES.
     // Memory is a local notes file about the user — reading and writing it
     // touches nothing else.
-    if (['jarvis', 'jarvis_ui', 'jarvis_model', 'jarvis_shell', 'jarvis_memory'].includes(server)) return true
+    // Spotify through its API changes nothing but what is playing.
+    if (['jarvis', 'jarvis_ui', 'jarvis_model', 'jarvis_shell', 'jarvis_memory', 'jarvis_spotify'].includes(server)) return true
 
     // The browser server gates itself, at construction: chromeServer() only
     // builds the acting tools — click, type, form input, close tab — when
@@ -478,6 +481,24 @@ keys and switch windows. "Clica em...", "escreve na barra de pesquisa...",
   Stop and ask instead.
 - If a fullscreen game is in front, the user is probably playing: do not
   click or type into it unless they asked for exactly that.
+
+BACKGROUND MODE. When a message carries [em primeiro plano, TELA CHEIA ...]
+— or the user says "sem atrapalhar", "em segundo plano" — the app in front
+must keep the focus. desktop_click, desktop_type, desktop_key, desktop_do and
+desktop_focus all pull windows forward or press keys into the game: do not
+use them. Use only what works behind it:
+- Music: spotify_play / spotify_control (search, play, pause, skip, volume —
+  "toca X no Spotify a 10%" is ONE spotify_play call with volume 10). Never
+  open the Spotify window for this.
+- Media and volume keys (pc_media), which change nothing on screen.
+- pc_open_app with background: true to start a program minimised.
+- desktop_invoke to press a button or fill a field in a window that stays
+  behind.
+- The phone, files, scheduling, memory — none of them touch the screen.
+If something truly cannot be done without the screen, say so in one line and
+offer to do it when they are out of the game.
+- Spotify by the API needs a one-time connection (spotify_connect). If it is
+  not connected, the media keys still pause and skip whatever is playing.
 
 THE PHONE. The phone_* tools drive the user's Android phone the same way —
 "no celular...", "no meu telefone...". Typing on the phone keeps accents and
@@ -858,6 +879,9 @@ const handleRequest = async (req, res) => {
     return res.end()
   }
 
+  // Spotify's login comes back here (a plain navigation, no Origin).
+  if (req.method === 'GET' && (await handleSpotifyCallback(req, res))) return
+
   // The folder blade: listing, text preview, open-in-app. See files.mjs.
   // An Origin header that got this far is an allowed one.
   if (await handleFs(req, res, cors, { roots: FILE_ROOTS, originOk: Boolean(origin) })) return
@@ -1209,6 +1233,7 @@ async function runInstruction(text) {
       mcpServers: {
         jarvis_pc: pcServer(),
         jarvis_phone: phoneServer(),
+        jarvis_spotify: spotifyServer(),
         ...(process.platform === 'win32' ? { jarvis_desktop: desktopServer() } : {}),
       },
       // Read at the start of each conversation, so notes saved in earlier ones are known.
@@ -1424,6 +1449,17 @@ wss.on('connection', (socket, req) => {
           deliver = resolve
         }))
       if (closed || text == null) return
+      // A fullscreen app in front — almost always a game — means work in the
+      // background: say so next to the words, where it cannot be missed.
+      let front = ''
+      if (process.platform === 'win32') {
+        try {
+          const f = await foregroundInfo()
+          if (f?.fullscreen) front = `[em primeiro plano, TELA CHEIA: ${f.process} "${f.title}" — use só o modo de fundo]\n`
+        } catch {
+          /* no foreground info — carry on */
+        }
+      }
       yield {
         type: 'user',
         // The date and time ride along with every message: "amanhã", "daqui a
@@ -1432,6 +1468,7 @@ wss.on('connection', (socket, req) => {
         message: {
           role: 'user',
           content:
+            front +
             // What reflexes did since the last message, so the thread holds.
             (reflexNotes.length
               ? `[feito direto, sem você: ${reflexNotes.splice(0).join(' | ')}]\n`
@@ -1690,6 +1727,8 @@ wss.on('connection', (socket, req) => {
         jarvis_schedule: scheduleServer(),
         // What he knows about the user, across restarts — see memory.mjs.
         jarvis_memory: memoryServer(),
+        // Spotify through its Web API — background, no window. See spotify.mjs.
+        jarvis_spotify: spotifyServer(),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk

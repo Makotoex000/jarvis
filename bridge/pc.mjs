@@ -174,6 +174,13 @@ async function pressKey(vk, times) {
   await powershell(script)
 }
 
+/** Open an http(s) address in the default browser. */
+export async function openUrlInBrowser(href) {
+  const u = new URL(href)
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('Only http(s).')
+  await run('rundll32.exe', ['url.dll,FileProtocolHandler', u.href])
+}
+
 /** For reflexes: a media/volume key on the PC. Volume steps 5 at a time (≈10%). */
 export async function pcMedia(action) {
   const vk = MEDIA_KEYS[action]
@@ -213,12 +220,24 @@ export function pcServer(showFolder) {
       tool(
         'pc_open_app',
         `Open an application on the user's PC by name — anything in the Windows Start menu, desktop programs and Store apps alike ("Spotify", "Calculadora", "Bloco de Notas", "Discord", "Configurações"). Matching is forgiving about case and accents, and app names are in the PC's language (Portuguese). If it says nothing matched, call pc_find_apps with a shorter or different word and try again with an exact name from the list — do not give up after one miss.`,
-        { name: z.string().describe('The app name, as the user said it or as listed by pc_find_apps.') },
-        async ({ name }) => {
+        {
+          name: z.string().describe('The app name, as the user said it or as listed by pc_find_apps.'),
+          background: z
+            .union([z.boolean(), z.string()])
+            .optional()
+            .catch(undefined)
+            .describe('true = start it minimised and keep the current window in front (use while a game or fullscreen app is in front).'),
+        },
+        async ({ name, background }) => {
           try {
             const hits = await findApps(name, 5)
             if (!hits.length) return refuse(`No app matching "${name}" in the Start menu.`)
             const best = hits[0]
+            if (background === true || background === 'true') {
+              const { launchInBackground } = await import('./desktop.mjs')
+              await launchInBackground(`shell:AppsFolder\\${best.id}`)
+              return ok(`Started "${best.name}" in the background; the window in front kept the focus.`)
+            }
             await run('explorer.exe', [`shell:AppsFolder\\${best.id}`])
             const others = hits.slice(1).map((h) => h.name)
             return ok(

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
@@ -499,6 +500,143 @@ async function screenText() {
   return hits.slice(0, 40).map((h) => `[${h.name}]`).join(' ')
 }
 
+// ------------------------------------------------------ background mode
+
+let shellApi = null
+async function shell32() {
+  if (shellApi) return shellApi
+  const w = await win32()
+  const lib = w.koffi.load('shell32.dll')
+  const user32 = w.koffi.load('user32.dll')
+  w.koffi.struct('JRECT2', { left: 'long', top: 'long', right: 'long', bottom: 'long' })
+  shellApi = {
+    ShellExecute: lib.func(
+      'intptr_t __stdcall ShellExecuteW(intptr_t hwnd, const char16_t *op, const char16_t *file, const char16_t *params, const char16_t *dir, int show)',
+    ),
+    GetWindowRect: user32.func('bool __stdcall GetWindowRect(intptr_t h, _Out_ JRECT2 *r)'),
+    IsWindow: user32.func('bool __stdcall IsWindow(intptr_t h)'),
+  }
+  return shellApi
+}
+
+/**
+ * What is in front, and whether it fills a whole monitor — a fullscreen game
+ * or video. The bridge tells the model on every message, so it knows to work
+ * in the background instead of clicking and typing over the user's game.
+ */
+export async function foregroundInfo() {
+  const w = await win32()
+  const s = await shell32()
+  const h = w.GetForegroundWindow()
+  if (!h) return null
+  const tb = Buffer.alloc(1024)
+  const n = w.GetWindowText(h, tb, 512)
+  const title = tb.toString('utf16le', 0, n * 2)
+  const pid = [0]
+  w.GetWindowThreadProcessId(h, pid)
+  const process = await processName(pid[0])
+  const r = {}
+  s.GetWindowRect(h, r)
+  const ms = await monitors()
+  const fullscreen = ms.some(
+    (m) => r.left <= m.x && r.top <= m.y && r.right >= m.x + m.w && r.bottom >= m.y + m.h,
+  )
+  // The desktop itself and the shell are not "an app in front".
+  const shellish = /^(explorer|ShellExperienceHost|SearchHost|StartMenuExperienceHost|electron)$/i.test(process) && !title
+  return { handle: h, title, process, fullscreen: fullscreen && !shellish }
+}
+
+/**
+ * Run something that might pull a window to the front, and put the user's
+ * window back if it did. While a game is fullscreen, losing focus can
+ * minimise it or drop the mouse lock — the one thing background mode exists
+ * to avoid.
+ */
+export async function withFocusGuard(fn, { watchMs = 3000 } = {}) {
+  const w = await win32()
+  const s = await shell32()
+  const before = w.GetForegroundWindow()
+  try {
+    return await fn()
+  } finally {
+    const until = Date.now() + watchMs
+    while (Date.now() < until) {
+      await sleep(150)
+      const now = w.GetForegroundWindow()
+      if (before && now !== before && s.IsWindow(before)) {
+        await focus({ handle: before })
+        break
+      }
+    }
+  }
+}
+
+/**
+ * The Win32 way to act on a window in the background, for classic programs
+ * whose controls accessibility reports only as blank panes (Notepad, many
+ * older tools): find the child control and send it a message — WM_SETTEXT to
+ * fill a text box, BM_CLICK to press a button. No focus, no mouse, no
+ * keyboard; works on minimised windows too.
+ */
+let msgApi = null
+async function win32Messages() {
+  if (msgApi) return msgApi
+  const w = await win32()
+  const user32 = w.koffi.load('user32.dll')
+  const ChildProc = w.koffi.proto('bool __stdcall JChildProc(intptr_t hwnd, intptr_t lparam)')
+  msgApi = {
+    EnumChildWindows: user32.func('bool __stdcall EnumChildWindows(intptr_t parent, JChildProc *cb, intptr_t l)'),
+    SendText: user32.func('intptr_t __stdcall SendMessageW(intptr_t h, uint32 msg, uintptr_t wp, const char16_t *lp)'),
+    PostMessage: user32.func('bool __stdcall PostMessageW(intptr_t h, uint32 msg, uintptr_t wp, intptr_t lp)'),
+  }
+  return msgApi
+}
+
+export async function win32Act(parent, text, action, value) {
+  const w = await win32()
+  const m = await win32Messages()
+  const kids = []
+  m.EnumChildWindows(parent, (h) => {
+    const cb = Buffer.alloc(512)
+    const cn = w.GetClassName(h, cb, 256)
+    const tb = Buffer.alloc(1024)
+    const tn = w.GetWindowText(h, tb, 512)
+    kids.push({ h, cls: cb.toString('utf16le', 0, cn * 2), title: tb.toString('utf16le', 0, tn * 2) })
+    return true
+  }, 0)
+  const q = fold(text)
+  const isText = (k) => /^(Edit|RichEdit\w*|RICHEDIT\w*)$/i.test(k.cls)
+  if (action === 'setvalue') {
+    const box =
+      kids.find((k) => isText(k) && fold(k.title).includes(q)) ??
+      (/^(texto|campo|editor|caixa|text|edit|field)/.test(q) || !q ? kids.find(isText) : null)
+    if (!box) return null
+    m.SendText(box.h, 0x000c, 0, String(value ?? '')) // WM_SETTEXT
+    return `texto definido (${box.cls})`
+  }
+  const btn = kids.find((k) => /button/i.test(k.cls) && fold(k.title.replace(/&/g, '')).includes(q))
+  if (!btn) return null
+  m.PostMessage(btn.h, 0x00f5, 0, 0) // BM_CLICK
+  return `'${btn.title.replace(/&/g, '')}' acionado`
+}
+
+/** Launch a program minimised and without activating it (SW_SHOWMINNOACTIVE). */
+export async function launchInBackground(file, params = '') {
+  const s = await shell32()
+  return withFocusGuard(async () => {
+    const r = s.ShellExecute(0, 'open', file, params || null, null, 7)
+    if (Number(r) <= 32) throw new Error(`Windows could not start ${file} (${r}).`)
+  })
+}
+
+/** Spotify, started hidden for the Web API to drive. */
+export async function startSpotifyInBackground() {
+  const exe = join(process.env.APPDATA ?? '', 'Spotify', 'Spotify.exe')
+  if (existsSync(exe)) return launchInBackground(exe, '--minimized')
+  // Store version: no exe path to hand; the guard still puts focus back.
+  return launchInBackground('spotify:')
+}
+
 /** A virtual key pressed `times` times — media and volume keys, mostly. */
 export async function pressVk(vk, times = 1) {
   await win32()
@@ -738,6 +876,34 @@ Omit \`text\` to list a window's interactive controls. Names are in the PC's lan
       ),
 
       tool(
+        'desktop_invoke',
+        'BACKGROUND action on a window that stays where it is — never brought to the front: press a button, toggle a checkbox, select a tab or item, or type into a field (`action: "setvalue"` with `value`), through Windows accessibility. Use this instead of desktop_click/desktop_type whenever the user is in a game or fullscreen app, or says "sem atrapalhar". Works with most normal Windows apps; some (games, some Electron apps) do not expose their controls — then say so rather than clicking over the game.',
+        {
+          window: z.string().describe('The window to act in, by process or title ("notepad", "discord").'),
+          text: z.string().describe('Name of the control: the button text, the field label.'),
+          action: loose(z.enum(['invoke', 'toggle', 'select', 'setvalue'])),
+          value: loose(z.string()),
+        },
+        async ({ window, text, action, value }) => {
+          try {
+            const win = await pickWindow(window)
+            if (!win) return fail(`No open window looks like "${window}".`)
+            let r
+            try {
+              r = await uiaFind({ op: 'act', text, scope: 'foreground', handle: win.handle, action: action ?? 'invoke', value: value ?? '' })
+            } catch (uiaErr) {
+              // Classic Win32 programs: talk to the control directly.
+              r = await win32Act(win.handle, text, action ?? 'invoke', value)
+              if (!r) throw uiaErr
+            }
+            return ok(`${r} — in "${win.title}", which stayed in the background.`)
+          } catch (err) {
+            return fail(err)
+          }
+        },
+      ),
+
+      tool(
         'desktop_do',
         `Run several PC steps in ONE call — the fast way to do any multi-step task, because each separate tool call costs a full round trip. Plan the whole sequence, then send it. Steps run in order and stop at the first failure (the result says which). Each step is one of:
   { "focus": "steam" }                         — bring a window forward
@@ -862,3 +1028,4 @@ Set \`look: true\` to get the active window's controls at the end, to confirm wi
 
 /** For a quick self-test from the command line — see the end of this file. */
 export const _internal = { monitors, screenshot, windows, pickWindow, focus, uiaFind, typeText, pressCombo, click, win32 }
+// (foregroundInfo, launchInBackground and withFocusGuard are exported above.)
