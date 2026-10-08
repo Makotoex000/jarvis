@@ -164,7 +164,7 @@ async function device() {
     ;({ devices } = await api('GET', '/me/player/devices'))
     d = pick(devices)
   }
-  if (!d) throw new Error('Spotify did not come up as a playback device. Is it logged in on this PC?')
+  if (!d) throw new Error('O Spotify não apareceu como aparelho de reprodução. Ele está logado neste PC?')
   return d
 }
 
@@ -184,9 +184,9 @@ const fail = (err) => ({
       type: 'text',
       text:
         err?.code === 'NOT_CONNECTED'
-          ? 'Spotify is not connected to JARVIS yet. Offer to connect it (spotify_connect).'
+          ? 'O Spotify ainda não está conectado ao JARVIS. Ofereça conectar (spotify_connect).'
           : err?.reason === 'PREMIUM_REQUIRED'
-            ? 'Spotify says this needs a Premium account.'
+            ? 'O Spotify diz que isso exige conta Premium.'
             : String(err?.message ?? err),
     },
   ],
@@ -220,9 +220,11 @@ export function spotifyServer() {
             let body
             if (query) {
               const kind = type ?? 'track'
-              const found = await api('GET', `/search?type=${kind}&limit=5&market=from_token&q=${encodeURIComponent(query)}`)
+              // No `market=from_token`: it needs the user-read-private scope,
+              // and without it Spotify refuses the whole search (403).
+              const found = await api('GET', `/search?type=${kind}&limit=5&q=${encodeURIComponent(query)}`)
               const item = found?.[`${kind}s`]?.items?.find(Boolean)
-              if (!item) return fail(`Nothing on Spotify for "${query}" (${kind}).`)
+              if (!item) return fail(`Nada no Spotify para "${query}" (${kind}).`)
               body = kind === 'track' ? { uris: [item.uri] } : { context_uri: item.uri }
               what =
                 kind === 'track'
@@ -231,7 +233,7 @@ export function spotifyServer() {
             }
             if (volume != null) await setVolume(volume, d.id).catch(() => {})
             await api('PUT', `/me/player/play?device_id=${d.id}`, body)
-            return ok(`Playing ${what} on ${d.name}${volume != null ? ` at ${Math.round(Number(volume))}%` : ''}.`)
+            return ok(`Tocando ${what} em ${d.name}${volume != null ? ` a ${Math.round(Number(volume))}%` : ''}.`)
           } catch (err) {
             return fail(err)
           }
@@ -264,7 +266,7 @@ export function spotifyServer() {
               done.push(action)
             }
             if (volume != null) done.push(`volume ${await setVolume(volume, d.id)}%`)
-            return ok(done.length ? `Done: ${done.join(', ')}.` : 'Nothing asked.')
+            return ok(done.length ? `Feito: ${done.join(', ')}.` : 'Nada pedido.')
           } catch (err) {
             return fail(err)
           }
@@ -278,7 +280,7 @@ export function spotifyServer() {
         async () => {
           try {
             const p = await api('GET', '/me/player')
-            if (!p?.item) return ok('Nothing is playing.')
+            if (!p?.item) return ok('Nada tocando.')
             return ok(
               `${p.is_playing ? 'Playing' : 'Paused'}: "${p.item.name}" — ${p.item.artists?.map((a) => a.name).join(', ')} ` +
                 `on ${p.device?.name} at ${p.device?.volume_percent}%.`,
@@ -298,7 +300,7 @@ export function spotifyServer() {
             const url = spotifyAuthUrl()
             const { openUrlInBrowser } = await import('./pc.mjs')
             await openUrlInBrowser(url)
-            return ok('Spotify login opened in the browser. When the user approves, it is connected.')
+            return ok('Login do Spotify aberto no navegador. Quando o usuário aprovar, fica conectado.')
           } catch (err) {
             return fail(err)
           }
