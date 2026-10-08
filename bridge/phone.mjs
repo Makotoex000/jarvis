@@ -184,13 +184,70 @@ const unxml = (s) =>
     .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
+/**
+ * Fast screen reading through the Appium UiAutomator2 server, when it is
+ * installed on the phone: it stays running and answers in well under a second,
+ * where `uiautomator dump` takes three or four. Started on first use; any
+ * failure falls back to the dump.
+ */
+const UIA2_PORT = 8200
+let uia2 = null // { session } once up; false once known unavailable
+
+async function uia2Source() {
+  if (uia2 === false) return null
+  const base = `http://127.0.0.1:${UIA2_PORT}`
+  const up = async () => {
+    try {
+      return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1500) })).ok
+    } catch {
+      return false
+    }
+  }
+  if (!uia2) {
+    const s = await serial()
+    const inst = await sh('pm list instrumentation').catch(() => '')
+    if (!/io\.appium\.uiautomator2\.server\.test/.test(inst)) {
+      uia2 = false
+      return null
+    }
+    await adb(['-s', s, 'forward', `tcp:${UIA2_PORT}`, 'tcp:6790'])
+    if (!(await up())) {
+      await sh('nohup am instrument -w io.appium.uiautomator2.server.test/androidx.test.runner.AndroidJUnitRunner >/dev/null 2>&1 &')
+      for (let i = 0; i < 30 && !(await up()); i++) await pause(400)
+    }
+    const r = await fetch(`${base}/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ capabilities: {} }),
+    }).then((x) => x.json())
+    const session = r.sessionId ?? r.value?.sessionId
+    if (!session) throw new Error('UiAutomator2 did not start a session')
+    uia2 = { session }
+  }
+  const r = await fetch(`${base}/session/${uia2.session}/source`, { signal: AbortSignal.timeout(15_000) })
+  if (!r.ok) throw new Error(`UiAutomator2 source ${r.status}`)
+  return (await r.json()).value
+}
+
 async function uiNodes() {
-  // --compressed skips layout-only containers: about a quarter faster, and
-  // nothing a person would tap lives in those.
-  await sh('uiautomator dump --compressed /sdcard/jarvis_ui.xml', { timeout: 15_000 })
-  const xml = await adb(['-s', await serial(), 'exec-out', 'cat', '/sdcard/jarvis_ui.xml'])
+  let xml = null
+  try {
+    xml = await uia2Source()
+  } catch {
+    // Server died (phone reconnected, app updated...). Reset; next call restarts it.
+    uia2 = null
+    // It holds the accessibility connection, which would make the dump fail.
+    await sh('am force-stop io.appium.uiautomator2.server; am force-stop io.appium.uiautomator2.server.test').catch(() => {})
+  }
+  if (!xml) {
+    // --compressed skips layout-only containers: about a quarter faster, and
+    // nothing a person would tap lives in those.
+    await sh('uiautomator dump --compressed /sdcard/jarvis_ui.xml', { timeout: 15_000 })
+    xml = await adb(['-s', await serial(), 'exec-out', 'cat', '/sdcard/jarvis_ui.xml'])
+  }
   const nodes = []
-  for (const m of xml.matchAll(/<node\b([^>]*?)\/?>/g)) {
+  // `<node ...>` from the dump; `<android.widget.X ...>` from UiAutomator2.
+  for (const m of xml.matchAll(/<(?:node|[a-zA-Z][\w$]*(?:\.[\w$]+)+)\b([^>]*?)\/?>/g)) {
     const a = {}
     for (const kv of m[1].matchAll(/([\w-]+)="([^"]*)"/g)) a[kv[1]] = unxml(kv[2])
     const b = /\[(\d+),(\d+)\]\[(\d+),(\d+)\]/.exec(a.bounds ?? '')
