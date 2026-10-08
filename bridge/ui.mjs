@@ -489,6 +489,16 @@ export function uiServer(emit) {
         emit('reset', {})
         return ok('Interface restored.')
       }),
+
+      tool(
+        'standby',
+        `Go to standby when this answer ends: stop listening and wait for the talk key (Space / Alt+Space), instead of staying open for a follow-up. Call it when the user asks — "entra em standby", "modo standby", "pode descansar", "pode dormir", "por enquanto é só", "para de ouvir" — and when it is part of a longer request ("manda a mensagem pro Pedro e entra em standby"), call it LAST, after everything else is done. Your spoken reply still plays in full; keep it to a few words ("Em standby, senhor.").`,
+        {},
+        async () => {
+          emit('standby', {})
+          return ok('Standby after this reply.')
+        },
+      ),
     ],
   })
 }

@@ -43,6 +43,9 @@ export function matchReflex(text) {
   const t = raw.replace(ON_PHONE, '').replace(/\s+/g, ' ').trim()
 
   if (/^(que horas (sao|e)|que hora e|horas|me diz as horas)$/.test(t)) return { kind: 'time' }
+  if (/^((entra|entre|vai|volta|fica|fique|modo) ?(em|no|pro|para o|pra)? ?(modo )?standby|standby|pode (descansar|dormir|ir)|vai dormir|por enquanto e so|e so isso|para de (me )?ouvir|dispensado)$/.test(t)) {
+    return { kind: 'standby' }
+  }
   if (/^(que dia (e|eh) hoje|qual (e )?a data( de hoje)?|que data e hoje|hoje e que dia)$/.test(t)) return { kind: 'date' }
 
   // Music and volume.

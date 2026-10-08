@@ -1395,6 +1395,10 @@ wss.on('connection', (socket, req) => {
     switch (r.kind) {
       case 'time':
         return timeSentence()
+      case 'standby':
+        // The interface drops to standby once this reply has been spoken.
+        send({ type: 'ui', op: 'standby', args: {} })
+        return 'Em standby, senhor.'
       case 'date':
         return dateSentence()
       case 'media': {

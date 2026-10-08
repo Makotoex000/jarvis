@@ -124,6 +124,9 @@ export default function App() {
   } | null>(null)
   /** An answer the user interrupted, waiting to be handed to the next turn. */
   const cutOff = useRef<{ question: string; heard: string } | null>(null)
+  /** "Entra em standby": go dormant when the current reply has been spoken,
+   *  instead of staying open for a follow-up. */
+  const standbyAfter = useRef(false)
 
   // -- helpers --------------------------------------------------------------
 
@@ -150,6 +153,7 @@ export default function App() {
     silence()
     // Standing down ends the conversation; nothing is left hanging over it.
     cutOff.current = null
+    standbyAfter.current = false
     turn.current++
     const s = store.getState()
     s.setCaption('')
@@ -208,6 +212,9 @@ export default function App() {
     silence()
     const prior = cutOff.current
     cutOff.current = null
+    // A new question cancels a standby the previous reply had asked for:
+    // the user is plainly still talking.
+    standbyAfter.current = false
     const s = store.getState()
     // Last turn's panels and blades go now, before the new answer starts
     // putting its own up. Anything the model marked sticky survives.
@@ -297,10 +304,16 @@ export default function App() {
         music.duck(false)
         store.getState().setActiveTool(null)
         music.working(false)
-        // Stay open. Having to say his name again to add one more sentence is
-        // the difference between a conversation and a vending machine. Longer
-        // when he has just asked something.
-        listen(/\?\s*$/.test(replyText) ? QUESTION_FOLLOW_UP_MS : FOLLOW_UP_MS)
+        if (standbyAfter.current) {
+          // Asked to stand down: the reply has been said, now stop listening.
+          standbyAfter.current = false
+          goDormant()
+        } else {
+          // Stay open. Having to say his name again to add one more sentence
+          // is the difference between a conversation and a vending machine.
+          // Longer when he has just asked something.
+          listen(/\?\s*$/.test(replyText) ? QUESTION_FOLLOW_UP_MS : FOLLOW_UP_MS)
+        }
       }
     }
   }
@@ -531,6 +544,14 @@ export default function App() {
         case 'reset':
           s.resetUi()
           break
+        case 'standby': {
+          // Mid-answer (the usual case — the model asks for it as it replies):
+          // wait for the reply to finish. Otherwise, stand down now.
+          const busy = ['thinking', 'tooling', 'speaking'].includes(s.phase)
+          if (busy) standbyAfter.current = true
+          else goDormant()
+          break
+        }
         case 'screen':
           s.clearScreen(a.what ?? 'all')
           break
