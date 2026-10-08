@@ -179,7 +179,10 @@ const fold = (s) =>
     .trim()
 
 const unxml = (s) =>
-  s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  s
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
 async function uiNodes() {
   // --compressed skips layout-only containers: about a quarter faster, and
@@ -530,9 +533,47 @@ const KEYS = {
   delete: 67, backspace: 67, apagar: 67, tab: 61, search: 84, camera: 27, wakeup: 224, sleep: 223,
 }
 
+const ADB_IME = 'com.android.adbkeyboard/.AdbIME'
+let adbImeInstalled = null
+
+/**
+ * Any text \u2014 accents, emoji, line breaks \u2014 through ADB Keyboard, an input
+ * method that types whatever it is sent by broadcast. It is switched on only
+ * for the moment of typing; the user's own keyboard (Gboard here) is put back
+ * straight after, so they never see it.
+ */
+let adbImeEnabled = false
+
+async function typeUnicode(text) {
+  let prev = (await sh('settings get secure default_input_method')).trim()
+  // If a previous call died half way, do not "restore" to ourselves.
+  if (!prev || prev === ADB_IME) prev = recalled().userIme || 'com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME'
+  else if (recalled().userIme !== prev) remember({ userIme: prev })
+  const b64 = Buffer.from(String(text), 'utf8').toString('base64')
+  // One round trip: switch, type, switch back — all on the phone. Each step
+  // starts a small Java program there, so doing them from here one by one
+  // added a Wi-Fi round trip between every one.
+  await sh(
+    `${adbImeEnabled ? '' : `ime enable ${ADB_IME} >/dev/null; `}` +
+      `ime set ${ADB_IME} >/dev/null; sleep 0.25; ` +
+      `am broadcast -a ADB_INPUT_B64 --es msg ${b64} >/dev/null; sleep 0.1; ` +
+      `ime set ${q(prev)} >/dev/null`,
+    { timeout: 20_000 },
+  ).catch(async (err) => {
+    await sh(`ime set ${q(prev)} >/dev/null`).catch(() => {})
+    throw err
+  })
+  adbImeEnabled = true
+  return { stripped: false }
+}
+
 async function typeText(text) {
-  // `input text` takes only plain ASCII: accents would be dropped or garble
-  // the whole string, so they are removed rather than risked.
+  if (adbImeInstalled === null) {
+    adbImeInstalled = /adbkeyboard/.test(await sh('pm list packages com.android.adbkeyboard').catch(() => ''))
+  }
+  if (adbImeInstalled) return typeUnicode(text)
+  // Without ADB Keyboard, `input text` takes only plain ASCII: accents would be
+  // dropped or garble the whole string, so they are removed rather than risked.
   const plain = String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const lines = plain.split('\n')
   let lost = false
@@ -769,7 +810,7 @@ export function phoneServer(showFolder) {
 
       tool(
         'phone_type',
-        'Type into the focused field on the phone (tap the field first). ACCENTS AND EMOJI CANNOT BE TYPED over ADB — they are removed, so prefer wording without them when it matters. `enter: true` presses Enter afterwards.',
+        'Type into the focused field on the phone (tap the field first). Accents, emoji and any character work (via ADB Keyboard; if the result says they were removed, it is not installed). `enter: true` presses Enter afterwards.',
         { text: z.string(), enter: loose(z.union([z.boolean(), z.string()])) },
         async ({ text, enter }) => {
           try {
@@ -1136,4 +1177,4 @@ Set \`look: true\` to get the text on screen at the end, to confirm without a sc
   })
 }
 
-export const _internal = { devices, serial, screenshot, uiNodes, listPackages, candidatesFor, ADB }
+export const _internal = { devices, serial, screenshot, uiNodes, listPackages, candidatesFor, typeText, ADB }

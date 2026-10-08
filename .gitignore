@@ -17,6 +17,9 @@ dist-ssr
 *.local.json
 jarvis-*.local*
 
+# Third-party Android helpers installed on the phone (downloaded, not ours).
+tools/android/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
