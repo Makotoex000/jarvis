@@ -558,6 +558,19 @@ export const PHONE_READ_TOOLS = new Set([
 ])
 
 /** Reconnect a paired phone in the background at startup. */
+/** For reflexes: a media/volume key on the phone. */
+export async function phoneMediaKey(action) {
+  const code = { play_pause: 85, next: 87, previous: 88, volume_up: 24, volume_down: 25, mute: 164 }[action]
+  if (!code) throw new Error(`unknown media action ${action}`)
+  await sh(`input keyevent ${code}`)
+}
+
+/** For reflexes: open an app on the phone by name; false if nothing matched. */
+export async function phoneOpenApp(name) {
+  for (const pkg of await candidatesFor(name)) if (await launch(pkg)) return pkg
+  return false
+}
+
 export function warmPhone() {
   serial().catch(() => {})
 }

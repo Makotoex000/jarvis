@@ -160,10 +160,38 @@ const MEDIA_KEYS = {
 }
 
 async function pressKey(vk, times) {
+  // Native SendInput via koffi when available — instant. The PowerShell route
+  // below compiles a type on every call (about a second).
+  try {
+    const { pressVk } = await import('./desktop.mjs')
+    return await pressVk(vk, times)
+  } catch {
+    /* fall through */
+  }
   const script =
     'Add-Type -Name K -Namespace W -MemberDefinition \'[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);\'; ' +
     `1..${times} | ForEach-Object { [W.K]::keybd_event(${vk},0,0,[UIntPtr]::Zero); [W.K]::keybd_event(${vk},0,2,[UIntPtr]::Zero); Start-Sleep -Milliseconds 15 }`
   await powershell(script)
+}
+
+/** For reflexes: a media/volume key on the PC. Volume steps 5 at a time (≈10%). */
+export async function pcMedia(action) {
+  const vk = MEDIA_KEYS[action]
+  if (!vk) throw new Error(`unknown media action ${action}`)
+  await pressKey(vk, action.startsWith('volume') ? 5 : 1)
+}
+
+/**
+ * For reflexes: open an app only on a confident match (exact or prefix), so a
+ * reflex never opens the wrong program. Anything vaguer returns null and the
+ * request goes to the model, which can ask or search.
+ */
+export async function pcOpenAppStrict(name) {
+  const hits = await findApps(name, 3)
+  const best = hits[0]
+  if (!best || best.score < 80) return null
+  await run('explorer.exe', [`shell:AppsFolder\\${best.id}`])
+  return best.name
 }
 
 // ---------------------------------------------------------------------------

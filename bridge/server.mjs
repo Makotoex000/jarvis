@@ -26,6 +26,9 @@ import { desktopServer, warmDesktop, DESKTOP_READ_TOOLS, handleInput } from './d
 import { phoneServer, warmPhone, PHONE_READ_TOOLS } from './phone.mjs'
 import { scheduleServer, startScheduler } from './scheduler.mjs'
 import { memoryServer, memoryPrompt } from './memory.mjs'
+import { matchReflex, timeSentence, dateSentence } from './reflex.mjs'
+import { pcMedia, pcOpenAppStrict } from './pc.mjs'
+import { phoneMediaKey, phoneOpenApp, lockPhone } from './phone.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
 import { homedir, tmpdir } from 'node:os'
@@ -1354,6 +1357,66 @@ wss.on('connection', (socket, req) => {
   let closed = false
   const inbox = []
 
+  /**
+   * Reflexes handled since the model last heard from the user. Told to it
+   * with the next real message, so "aumenta mais" after "aumenta o volume",
+   * or "e a data?" after "que horas são", still make sense to it.
+   */
+  const reflexNotes = []
+
+  /** Carry out a matched reflex. Returns the spoken reply, or null to hand
+   *  the request to the model instead. */
+  async function runReflex(r) {
+    const a = r.args ?? {}
+    switch (r.kind) {
+      case 'time':
+        return timeSentence()
+      case 'date':
+        return dateSentence()
+      case 'media': {
+        if (a.phone) {
+          if (!ALLOW_WRITES) return null
+          await phoneMediaKey(a.action)
+        } else {
+          await pcMedia(a.action)
+        }
+        const said = {
+          play_pause: 'Feito, senhor.', next: 'Próxima, senhor.', previous: 'Voltando, senhor.',
+          volume_up: 'Volume aumentado.', volume_down: 'Volume reduzido.', mute: 'Feito.',
+        }
+        return said[a.action]
+      }
+      case 'open_app': {
+        if (a.phone) {
+          if (!ALLOW_WRITES) return null
+          const pkg = await phoneOpenApp(a.name)
+          return pkg ? `Abrindo no celular, senhor.` : null
+        }
+        const name = await pcOpenAppStrict(a.name)
+        return name ? `Abrindo ${name}, senhor.` : null
+      }
+      case 'lock_phone':
+        if (!ALLOW_WRITES) return null
+        await lockPhone()
+        return 'Celular bloqueado, senhor.'
+      case 'model': {
+        const id = resolveModel(a.model)
+        if (!id) return null
+        if (id === currentModel) return `Já estou no ${a.model[0].toUpperCase()}${a.model.slice(1)}, senhor.`
+        switchModel(id)
+        return `Trocado para o ${a.model[0].toUpperCase()}${a.model.slice(1)}, senhor.`
+      }
+      case 'gestures':
+        return toShell({ type: 'gestures', on: a.on })
+          ? a.on
+            ? 'Mouse por gestos ligado, senhor.'
+            : 'Mouse por gestos desligado.'
+          : null
+      default:
+        return null
+    }
+  }
+
   async function* userMessages() {
     while (!closed) {
       const text =
@@ -1370,6 +1433,10 @@ wss.on('connection', (socket, req) => {
         message: {
           role: 'user',
           content:
+            // What reflexes did since the last message, so the thread holds.
+            (reflexNotes.length
+              ? `[feito direto, sem você: ${reflexNotes.splice(0).join(' | ')}]\n`
+              : '') +
             `[agora: ${nowLabel()}] ` +
             (spokenLanguage(text) === 'en' ? '[the user spoke English: reply in English]' : '[o usuário falou em português: responda em português]') +
             `\n${text}`,
@@ -1838,17 +1905,35 @@ wss.on('connection', (socket, req) => {
        */
       const text = msg.text
       const id = typeof msg.id === 'string' ? msg.id : null
-      void settling.then(() => {
-        answering = id
-        inTurn = true
-        if (deliver) {
-          const resolve = deliver
-          deliver = null
-          resolve(text)
-        } else {
-          inbox.push(text)
-        }
-      })
+      const toModel = () =>
+        void settling.then(() => {
+          answering = id
+          inTurn = true
+          if (deliver) {
+            const resolve = deliver
+            deliver = null
+            resolve(text)
+          } else {
+            inbox.push(text)
+          }
+        })
+
+      // A reflex answers at once, with no model turn; anything it cannot
+      // settle — no match, or a match that did not work out — goes on as usual.
+      const reflex = matchReflex(text.replace(/^\[[\s\S]*?\]\n/, ''))
+      if (!reflex) return toModel()
+      void runReflex(reflex)
+        .then((reply) => {
+          if (!reply) return toModel()
+          console.log(`[jarvis] reflex ${reflex.kind}: ${reply}`)
+          send({ type: 'text', delta: reply, ask: id })
+          send({ type: 'done', text: reply, ask: id })
+          reflexNotes.push(`"${text.replace(/^\[[\s\S]*?\]\n/, '')}" → ${reply}`)
+        })
+        .catch((err) => {
+          console.warn(`[jarvis] reflex ${reflex.kind} failed, asking the model:`, err?.message ?? err)
+          toModel()
+        })
     }
 
     // The HUD's model badge, clicked.

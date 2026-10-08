@@ -499,6 +499,16 @@ async function screenText() {
   return hits.slice(0, 40).map((h) => `[${h.name}]`).join(' ')
 }
 
+/** A virtual key pressed `times` times — media and volume keys, mostly. */
+export async function pressVk(vk, times = 1) {
+  await win32()
+  for (let i = 0; i < times; i++) {
+    key(vk, false)
+    key(vk, true)
+    await sleep(15)
+  }
+}
+
 // ------------------------------------------------- the hand as the mouse
 
 let monitorCache = null
